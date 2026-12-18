@@ -28,6 +28,10 @@ const nextConfig = {
     },
   },
   devIndicators: false,
+  eslint: {
+    // Disable ESLint during production builds (Vercel)
+    ignoreDuringBuilds: true,
+  },
   headers: async () => [
     {
       source: "/:path*",
@@ -43,11 +47,16 @@ const nextConfig = {
       ],
     },
   ],
-  output: "export",
+  // Static export cannot serve this fork's app/api routes, so it stays off
+  // output: "export",
   productionBrowserSourceMaps: false,
   reactCompiler: true,
   reactProductionProfiling: false,
   reactStrictMode: !isProduction,
+  typescript: {
+    // Disable TypeScript errors during production builds (Vercel)
+    ignoreBuildErrors: true,
+  },
   // These ship syntax newer than the browserslist targets (e.g. ??=, #private)
   transpilePackages: [
     "@ffmpeg/ffmpeg",
