@@ -1,9 +1,16 @@
-const { readdirSync, readFileSync, writeFileSync } = require("fs");
+const { existsSync, readdirSync, readFileSync, writeFileSync } = require("fs");
 const { minify } = require("html-minifier-terser");
 const { extname, join } = require("path");
 const { execSync } = require("child_process");
 
 const OUT_PATH = "out";
+
+if (!existsSync(OUT_PATH)) {
+  console.log(
+    `Skipping minification: no "${OUT_PATH}" directory (static export is disabled)`
+  );
+  process.exit(0);
+}
 
 const HTML_MINIFIER_CONFIG = {
   collapseBooleanAttributes: true,

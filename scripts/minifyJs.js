@@ -1,8 +1,15 @@
-const { readdirSync, readFileSync, statSync, writeFileSync } = require("fs");
+const { existsSync, readdirSync, readFileSync, statSync, writeFileSync } = require("fs");
 const { minify } = require("terser");
 const { extname, join } = require("path");
 
 const OUT_PATH = "out";
+
+if (!existsSync(OUT_PATH)) {
+  console.log(
+    `Skipping minification: no "${OUT_PATH}" directory (static export is disabled)`
+  );
+  process.exit(0);
+}
 
 const JS_MINIFIER_CONFIG = {
   compress: true,
