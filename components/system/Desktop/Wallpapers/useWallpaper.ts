@@ -1,29 +1,34 @@
 import { join } from "path";
+import { useEffect, useRef } from "react";
 import { useTheme } from "styled-components";
-import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   BASE_CANVAS_SELECTOR,
   BASE_VIDEO_SELECTOR,
+  bgPositionSize,
   PRELOAD_ID,
   REDUCED_MOTION_PERCENT,
   STABLE_DIFFUSION_DELAY_IN_MIN,
   WALLPAPER_PATHS,
-  WALLPAPER_WORKERS,
   WALLPAPER_WORKER_NAMES,
-  bgPositionSize,
+  WALLPAPER_WORKERS,
 } from "components/system/Desktop/Wallpapers/constants";
+import { listenGalaxyInput } from "components/system/Desktop/Wallpapers/Galaxy/input";
+import { wallpaperHandler } from "components/system/Desktop/Wallpapers/handlers";
 import {
-  type WallpaperMessage,
   type WallpaperConfig,
+  type WallpaperMessage,
 } from "components/system/Desktop/Wallpapers/types";
-import { useFileSystem } from "contexts/fileSystem";
-import { useSession } from "contexts/session";
+import { useFileSystemActions } from "contexts/fileSystem";
+import {
+  useSessionActions,
+  useSessionLoaded,
+  useWallpaperFit,
+  useWallpaperImage,
+} from "contexts/session";
 import useWorker from "hooks/useWorker";
 import {
-  DEFAULT_LOCALE,
   DEFAULT_WALLPAPER,
   IMAGE_FILE_EXTENSIONS,
-  MILLISECONDS_IN_DAY,
   MILLISECONDS_IN_MINUTE,
   NATIVE_IMAGE_FORMATS,
   PICTURES_FOLDER,
@@ -37,227 +42,261 @@ import {
   bufferToUrl,
   cleanUpBufferUrl,
   createOffscreenCanvas,
+  fitImageToDecodeLimit,
   getExtension,
-  getYouTubeUrlId,
+  getSearchParam,
+  hasOffscreenCanvasSupport,
   isBeforeBg,
-  isYouTubeUrl,
-  jsonFetch,
+  isGlobalMusicVisualizationRunning,
   parseBgPosition,
   preloadImage,
-  viewWidth,
 } from "utils/functions";
+import { loadImageDecoder } from "utils/loaders";
 
-const slideshowFiles: string[] = [];
+let slideshowFiles: Record<string, string[]> = {};
+
+// Module-level so the self-scheduling loaders below still compile
+const keepSlideshowFiles = (wallpaperImage: string): void => {
+  slideshowFiles = { [wallpaperImage]: slideshowFiles[wallpaperImage] || [] };
+};
+
+const setWallpaperDestroy = (cleanUp: () => void): void => {
+  window.WallpaperDestroy = () => {
+    cleanUp();
+    window.WallpaperDestroy = undefined;
+  };
+};
+
+const isCrossOriginFrame = (): boolean => {
+  try {
+    return window.location.origin !== window.top?.location.origin;
+  } catch {
+    // Can't read origin, assume top window
+    return true;
+  }
+};
 
 const useWallpaper = (
   desktopRef: React.RefObject<HTMLElement | null>
 ): void => {
-  const { exists, lstat, readFile, readdir, updateFolder, writeFile } =
-    useFileSystem();
-  const { sessionLoaded, setWallpaper, wallpaperImage, wallpaperFit } =
-    useSession();
+  const { exists, lstat, readdir, readFile, updateFolder, writeFile } =
+    useFileSystemActions();
+  const { setWallpaper } = useSessionActions();
+  const sessionLoaded = useSessionLoaded();
+  const wallpaperImage = useWallpaperImage();
+  const wallpaperFit = useWallpaperFit();
   const { colors } = useTheme();
-  const [wallpaperName] = useMemo(
-    () => wallpaperImage.split(" "),
-    [wallpaperImage]
-  );
-  const vantaWireframe = wallpaperImage === "VANTA WIREFRAME";
+  const [wallpaperName] = wallpaperImage.split(" ");
+  const isAlt = wallpaperImage.endsWith(" ALT");
   const wallpaperWorker = useWorker<void>(
     sessionLoaded ? WALLPAPER_WORKERS[wallpaperName] : undefined
   );
   const wallpaperTimerRef = useRef(0);
+  const wallpaperLoadAbortRef = useRef<AbortController>(undefined);
   const failedOffscreenContext = useRef(false);
-  const resetWallpaper = useCallback(
-    (keepCanvas?: boolean): void => {
-      desktopRef.current?.querySelector(BASE_VIDEO_SELECTOR)?.remove();
+  const resetWallpaper = (keepCanvas?: boolean): void => {
+    desktopRef.current?.querySelector(BASE_VIDEO_SELECTOR)?.remove();
 
-      if (!keepCanvas) {
-        desktopRef.current?.querySelector(BASE_CANVAS_SELECTOR)?.remove();
+    if (!keepCanvas) {
+      desktopRef.current?.querySelector(BASE_CANVAS_SELECTOR)?.remove();
 
-        window.WallpaperDestroy?.();
-      }
+      window.WallpaperDestroy?.();
+    }
 
-      if (wallpaperName !== "SLIDESHOW") {
-        document.documentElement.style.removeProperty("--after-background");
-        document.documentElement.style.removeProperty("--before-background");
-      }
-    },
-    [desktopRef, wallpaperName]
-  );
-  const loadWallpaper = useCallback(
-    async (keepCanvas?: boolean) => {
-      if (!desktopRef.current || window.DEBUG_DISABLE_WALLPAPER) return;
+    if (wallpaperName !== "SLIDESHOW") {
+      document.documentElement.style.removeProperty("--after-background");
+      document.documentElement.style.removeProperty("--before-background");
+    }
+  };
+  const loadWallpaper = async (keepCanvas?: boolean): Promise<void> => {
+    if (
+      !desktopRef.current ||
+      window.DEBUG_DISABLE_WALLPAPER ||
+      getSearchParam("disableWallpaper") === "true"
+    ) {
+      return;
+    }
 
-      let config: WallpaperConfig | undefined;
-      const { matches: prefersReducedMotion } = window.matchMedia(
-        "(prefers-reduced-motion: reduce)"
-      );
-      let isTopWindow = !window.top || window === window.top;
+    let config: undefined | WallpaperConfig;
+    const { matches: prefersReducedMotion } = window.matchMedia(
+      "(prefers-reduced-motion: reduce)"
+    );
+    let isTopWindow = !window.top || window === window.top;
 
-      if (!isTopWindow) {
-        try {
-          isTopWindow = window.location.origin !== window.top?.location.origin;
-        } catch {
-          // Can't read origin, assume top window
-          isTopWindow = true;
-        }
-      }
+    if (!isTopWindow) isTopWindow = isCrossOriginFrame();
 
-      if (wallpaperName === "VANTA") {
-        config = {
-          material: {
-            options: {
-              wireframe: vantaWireframe || !isTopWindow,
-            },
+    if (wallpaperName === "GALAXY") {
+      config = {
+        faceOn: isAlt,
+        speed: prefersReducedMotion ? REDUCED_MOTION_PERCENT : 1,
+      };
+    } else if (wallpaperName === "VANTA") {
+      config = {
+        material: {
+          options: {
+            wireframe: isAlt || !isTopWindow,
           },
-          waveSpeed: prefersReducedMotion ? REDUCED_MOTION_PERCENT : 1,
-        };
-      } else if (wallpaperImage.startsWith("MATRIX")) {
-        config = {
-          animationSpeed: prefersReducedMotion ? REDUCED_MOTION_PERCENT : 1,
-          volumetric: wallpaperImage.endsWith("3D"),
-          ...(isTopWindow
-            ? {}
-            : {
-                fallSpeed: -0.09,
-                forwardSpeed: -0.25,
-              }),
-        };
-      } else if (wallpaperName === "STABLE_DIFFUSION") {
-        const promptsFilePath = `${PICTURES_FOLDER}/${PROMPT_FILE}`;
-
-        if (await exists(promptsFilePath)) {
-          config = {
-            prompts: JSON.parse(
-              (await readFile(promptsFilePath))?.toString() || "[]"
-            ) as [string, string][],
-          };
-        }
-      }
-
-      document.documentElement.style.setProperty(
-        "background",
-        document.documentElement.style.background.replace(/".*"/, "")
-      );
-
-      resetWallpaper(keepCanvas);
-
-      if (
-        !failedOffscreenContext.current &&
-        typeof window.OffscreenCanvas === "function" &&
-        wallpaperWorker.current
-      ) {
-        const workerConfig = { config, devicePixelRatio: 1 };
-
-        if (keepCanvas) {
-          wallpaperWorker.current.postMessage(workerConfig);
-        } else {
-          const offscreen = createOffscreenCanvas(desktopRef.current);
-
-          wallpaperWorker.current.postMessage(
-            { canvas: offscreen, ...workerConfig },
-            [offscreen]
-          );
-
-          if (wallpaperName === "STABLE_DIFFUSION") {
-            const loadingStatus = document.createElement("div");
-
-            loadingStatus.id = "loading-status";
-
-            desktopRef.current?.append(loadingStatus);
-
-            window.WallpaperDestroy = () => {
-              loadingStatus.remove();
-              window.WallpaperDestroy = undefined;
-            };
-
-            wallpaperWorker.current.addEventListener(
-              "message",
-              ({ data }: { data: WallpaperMessage }) => {
-                if (data.type === "[error]") {
-                  setWallpaper(DEFAULT_WALLPAPER);
-                } else if (data.type) {
-                  loadingStatus.textContent = data.message || "";
-                } else if (!data.message) {
-                  wallpaperTimerRef.current = window.setTimeout(
-                    () => loadWallpaper(true),
-                    MILLISECONDS_IN_MINUTE *
-                      (window.STABLE_DIFFUSION_DELAY_IN_MIN_OVERRIDE ??
-                        STABLE_DIFFUSION_DELAY_IN_MIN)
-                  );
-                }
-
-                loadingStatus.style.display = data.message ? "block" : "none";
-              }
-            );
-          } else {
-            wallpaperWorker.current.addEventListener(
-              "message",
-              ({ data }: { data: WallpaperMessage }) => {
-                if (data.type === "[error]") {
-                  if (data.message.includes("getContext")) {
-                    failedOffscreenContext.current = true;
-                    loadWallpaper();
-                  } else {
-                    setWallpaper("SLIDESHOW");
-                  }
-                }
-              }
-            );
-          }
-        }
-      } else if (WALLPAPER_PATHS[wallpaperName]) {
-        const fallbackWallpaper = (): void =>
-          setWallpaper(
-            wallpaperName === DEFAULT_WALLPAPER
-              ? "SLIDESHOW"
-              : DEFAULT_WALLPAPER
-          );
-
-        WALLPAPER_PATHS[wallpaperName]()
-          .then(({ default: wallpaper }) =>
-            wallpaper?.(desktopRef.current, config, fallbackWallpaper)
-          )
-          .catch(fallbackWallpaper);
-      } else {
-        setWallpaper(DEFAULT_WALLPAPER);
-      }
-    },
-    [
-      desktopRef,
-      exists,
-      readFile,
-      resetWallpaper,
-      setWallpaper,
-      vantaWireframe,
-      wallpaperImage,
-      wallpaperName,
-      wallpaperWorker,
-    ]
-  );
-  const getAllImages = useCallback(
-    async (baseDirectory: string): Promise<string[]> =>
-      (await readdir(baseDirectory)).reduce<Promise<string[]>>(
-        async (images, entry) => {
-          const entryPath = join(baseDirectory, entry);
-
-          return [
-            ...(await images),
-            ...((await lstat(entryPath)).isDirectory()
-              ? await getAllImages(entryPath)
-              : [
-                  IMAGE_FILE_EXTENSIONS.has(getExtension(entryPath)) &&
-                  !UNSUPPORTED_SLIDESHOW_EXTENSIONS.has(getExtension(entryPath))
-                    ? entryPath
-                    : "",
-                ]),
-          ].filter(Boolean);
         },
-        Promise.resolve([])
-      ),
-    [readdir, lstat]
-  );
-  const loadFileWallpaper = useCallback(async () => {
+        waveSpeed: prefersReducedMotion ? REDUCED_MOTION_PERCENT : 1,
+      };
+    } else if (wallpaperImage.startsWith("MATRIX")) {
+      config = {
+        animationSpeed: prefersReducedMotion ? REDUCED_MOTION_PERCENT : 1,
+        volumetric: wallpaperImage.startsWith("MATRIX 3D"),
+        ...(isTopWindow && !isAlt
+          ? {}
+          : {
+              fallSpeed: -0.09,
+              forwardSpeed: -0.25,
+            }),
+      };
+    } else if (wallpaperName === "STABLE_DIFFUSION") {
+      const promptsFilePath = `${PICTURES_FOLDER}/${PROMPT_FILE}`;
+
+      if (await exists(promptsFilePath)) {
+        config = {
+          prompts: JSON.parse(
+            (await readFile(promptsFilePath))?.toString() || "[]"
+          ) as [string, string][],
+        };
+      }
+    }
+
+    document.documentElement.style.setProperty(
+      "background",
+      document.documentElement.style.background.replace(/".*"/, "")
+    );
+
+    resetWallpaper(keepCanvas);
+
+    if (
+      !failedOffscreenContext.current &&
+      wallpaperWorker.current &&
+      hasOffscreenCanvasSupport()
+    ) {
+      // GALAXY renders at up to 1.5x native resolution so its point stars
+      // stay pin-sharp on hiDPI screens; capped to bound the fill cost on
+      // phones, and its quality governor adapts if a GPU can't keep up
+      const canvasScale =
+        wallpaperName === "GALAXY"
+          ? Math.min(window.devicePixelRatio || 1, 1.5)
+          : 1;
+      const workerConfig = { config, devicePixelRatio: canvasScale };
+
+      if (keepCanvas) {
+        wallpaperWorker.current.postMessage(workerConfig);
+      } else {
+        const offscreen = createOffscreenCanvas(
+          desktopRef.current,
+          canvasScale
+        );
+
+        wallpaperWorker.current.postMessage(
+          { canvas: offscreen, ...workerConfig },
+          [offscreen]
+        );
+
+        if (wallpaperName === "STABLE_DIFFUSION") {
+          const loadingStatus = document.createElement("div");
+
+          loadingStatus.id = "loading-status";
+          loadingStatus.setAttribute("role", "status");
+
+          desktopRef.current?.append(loadingStatus);
+
+          setWallpaperDestroy(() => loadingStatus.remove());
+
+          wallpaperWorker.current.addEventListener(
+            "message",
+            ({ data }: { data: WallpaperMessage }) => {
+              // Show the live region before its content changes,
+              // otherwise the announcement is unreliable
+              loadingStatus.style.display = data.message ? "block" : "none";
+
+              if (data.type === "[error]") {
+                setWallpaper(DEFAULT_WALLPAPER);
+              } else if (data.type) {
+                loadingStatus.textContent = data.message || "";
+              } else if (!data.message) {
+                wallpaperTimerRef.current = window.setTimeout(
+                  () => loadWallpaper(true),
+                  MILLISECONDS_IN_MINUTE *
+                    (window.STABLE_DIFFUSION_DELAY_IN_MIN_OVERRIDE ??
+                      STABLE_DIFFUSION_DELAY_IN_MIN)
+                );
+              }
+            }
+          );
+        } else {
+          wallpaperWorker.current.addEventListener(
+            "message",
+            ({ data }: { data: WallpaperMessage }) => {
+              if (data.type === "[error]") {
+                if (data.message.includes("getContext")) {
+                  failedOffscreenContext.current = true;
+                  loadWallpaper();
+                } else {
+                  setWallpaper("SLIDESHOW");
+                }
+              }
+            }
+          );
+        }
+
+        if (wallpaperName === "GALAXY") {
+          const stopInput = listenGalaxyInput({
+            onTilt: (x, y) =>
+              wallpaperWorker.current?.postMessage({
+                type: "tilt",
+                x,
+                y,
+              }),
+            onVisibility: (visible) =>
+              wallpaperWorker.current?.postMessage({
+                type: "visibility",
+                visible,
+              }),
+          });
+
+          setWallpaperDestroy(stopInput);
+        }
+      }
+    } else if (WALLPAPER_PATHS[wallpaperName]) {
+      const fallbackWallpaper = (): void =>
+        setWallpaper(
+          wallpaperName === DEFAULT_WALLPAPER ? "SLIDESHOW" : DEFAULT_WALLPAPER
+        );
+
+      WALLPAPER_PATHS[wallpaperName]()
+        .then(({ default: wallpaper }) =>
+          wallpaper?.(desktopRef.current, config, fallbackWallpaper)
+        )
+        .catch(fallbackWallpaper);
+    } else {
+      setWallpaper(DEFAULT_WALLPAPER);
+    }
+  };
+  const getAllImages = async (baseDirectory: string): Promise<string[]> =>
+    (await readdir(baseDirectory)).reduce<Promise<string[]>>(
+      async (images, entry) => {
+        const entryPath = join(baseDirectory, entry);
+
+        return [
+          ...(await images),
+          ...((await lstat(entryPath)).isDirectory()
+            ? await getAllImages(entryPath)
+            : [
+                IMAGE_FILE_EXTENSIONS.has(getExtension(entryPath)) &&
+                !UNSUPPORTED_SLIDESHOW_EXTENSIONS.has(getExtension(entryPath))
+                  ? entryPath
+                  : "",
+              ]),
+        ].filter(Boolean);
+      },
+      Promise.resolve([])
+    );
+  const loadFileWallpaper = async (): Promise<void> => {
+    let loadController: AbortController | undefined;
     let [, currentWallpaperUrl] =
       /url\((.*)\)/.exec(
         document.documentElement.style.getPropertyValue(
@@ -279,113 +318,89 @@ const useWallpaper = (
     if (isSlideshow) {
       resetWallpaper();
 
-      const slideshowFilePath = `${PICTURES_FOLDER}/${SLIDESHOW_FILE}`;
+      keepSlideshowFiles(wallpaperImage);
 
-      if (!(await exists(slideshowFilePath))) {
-        await writeFile(
-          slideshowFilePath,
-          JSON.stringify(
+      if (slideshowFiles[wallpaperImage].length === 0) {
+        const slideshowFilePath = `${PICTURES_FOLDER}/${SLIDESHOW_FILE}`;
+        // Read without exists(), which costs an extra HEAD request over HTTP
+        let slideshowJson = (await readFile(slideshowFilePath)).toString();
+
+        if (!slideshowJson) {
+          slideshowJson = JSON.stringify(
             (await exists(PICTURES_FOLDER))
               ? await getAllImages(PICTURES_FOLDER)
-              : "[]"
-          )
-        );
-        updateFolder(PICTURES_FOLDER, SLIDESHOW_FILE);
-      }
+              : []
+          );
+          await writeFile(slideshowFilePath, slideshowJson, true);
+          updateFolder(PICTURES_FOLDER, SLIDESHOW_FILE);
+        }
 
-      if (slideshowFiles.length === 0) {
-        slideshowFiles.push(
-          ...[
-            ...new Set(
-              JSON.parse(
-                (await readFile(slideshowFilePath))?.toString() || "[]"
-              ) as string[]
-            ),
-          ].sort(() => Math.random() - 0.5)
+        slideshowFiles[wallpaperImage].push(
+          ...[...new Set(JSON.parse(slideshowJson) as string[])]
+            .sort(() => Math.random() - 0.5)
+            .map((url) =>
+              url.startsWith("/") ? `${window.location.origin}${url}` : url
+            )
         );
       }
 
       do {
-        wallpaperUrl = slideshowFiles.shift() || "";
-
-        const [nextWallpaper] = slideshowFiles;
-
-        if (nextWallpaper) {
-          document.querySelector(`#${PRELOAD_ID}`)?.remove();
-
-          preloadImage(
-            nextWallpaper.startsWith("/")
-              ? `${window.location.origin}${nextWallpaper}`
-              : nextWallpaper,
-            PRELOAD_ID,
-            "auto"
-          );
-        }
-
-        if (wallpaperUrl.startsWith("/")) {
-          wallpaperUrl = `${window.location.origin}${wallpaperUrl}`;
-        }
+        wallpaperUrl = slideshowFiles[wallpaperImage].shift() || "";
       } while (
         currentWallpaperUrl === wallpaperUrl &&
-        slideshowFiles.length > 1
+        slideshowFiles[wallpaperImage].length > 1
       );
 
       newWallpaperFit = "fill";
-    } else if (wallpaperName === "APOD") {
-      // eslint-disable-next-line unicorn/no-unreadable-array-destructuring
-      const [, , currentDate] = wallpaperImage.split(" ");
-      const [month, , day, , year] = new Intl.DateTimeFormat(DEFAULT_LOCALE, {
-        day: "2-digit",
-        month: "2-digit",
-        timeZone: "US/Eastern",
-        year: "numeric",
-      })
-        .formatToParts(Date.now())
-        .map(({ value }) => value);
-
-      if (currentDate === `${year}-${month}-${day}`) return;
-
+    } else if (wallpaperHandler[wallpaperName]) {
       resetWallpaper();
 
-      const {
-        date = "",
-        hdurl = "",
-        url = "",
-      } = await jsonFetch(
-        "https://api.nasa.gov/planetary/apod?api_key=DEMO_KEY"
-      );
+      wallpaperLoadAbortRef.current?.abort();
+      loadController = new AbortController();
+      wallpaperLoadAbortRef.current = loadController;
 
-      if (hdurl || url) {
-        wallpaperUrl = ((viewWidth() > 1024 ? hdurl : url) || url) as string;
-        newWallpaperFit = "fit";
+      let newWallpaper:
+        Awaited<ReturnType<(typeof wallpaperHandler)[string]>> | undefined;
 
-        if (isYouTubeUrl(wallpaperUrl)) {
-          const ytBaseUrl = `https://i.ytimg.com/vi/${getYouTubeUrlId(
-            wallpaperUrl
-          )}`;
+      try {
+        newWallpaper = await wallpaperHandler[wallpaperName]({
+          isAlt,
+          signal: loadController.signal,
+        });
+      } catch (error) {
+        if ((error as Error)?.name === "AbortError") return;
+        throw error;
+      }
 
-          wallpaperUrl = `${ytBaseUrl}/maxresdefault.jpg`;
-          fallbackBackground = `${ytBaseUrl}/hqdefault.jpg`;
-        } else if (hdurl && url && hdurl !== url) {
-          fallbackBackground = (wallpaperUrl === url ? hdurl : url) as string;
-        }
+      if (isGlobalMusicVisualizationRunning()) {
+        wallpaperLoadAbortRef.current?.abort();
+      }
+      if (loadController.signal.aborted) return;
 
-        const newWallpaperImage = `APOD ${wallpaperUrl} ${date as string}`;
-
-        if (newWallpaperImage !== wallpaperImage) {
-          setWallpaper(newWallpaperImage, newWallpaperFit);
-          setTimeout(loadWallpaper, MILLISECONDS_IN_DAY);
-        }
+      if (newWallpaper) {
+        wallpaperUrl = newWallpaper.wallpaperUrl || "";
+        fallbackBackground = newWallpaper.fallbackBackground || "";
+        newWallpaperFit = newWallpaper.newWallpaperFit || newWallpaperFit;
+        wallpaperTimerRef.current = window.setTimeout(
+          loadFileWallpaper,
+          newWallpaper.updateTimeout
+        );
       }
     } else if (await exists(wallpaperImage)) {
       resetWallpaper();
 
-      let fileData = await readFile(wallpaperImage);
       const imgExt = getExtension(wallpaperImage);
+      const isNative = NATIVE_IMAGE_FORMATS.has(imgExt);
+      const [initialData, decoder] = await Promise.all([
+        readFile(wallpaperImage),
+        isNative
+          ? Promise.resolve()
+          : loadImageDecoder().then((m) => m.decodeImageToBuffer),
+      ]);
+      let fileData = initialData;
 
-      if (!NATIVE_IMAGE_FORMATS.has(imgExt)) {
-        const { decodeImageToBuffer } = await import("utils/imageDecoder");
-        const decodedData = await decodeImageToBuffer(imgExt, fileData);
+      if (!isNative && decoder) {
+        const decodedData = await decoder(imgExt, fileData);
 
         if (decodedData) fileData = decodedData;
       }
@@ -415,22 +430,24 @@ const useWallpaper = (
         video.style.objectPosition = "center center";
         video.style.zIndex = "-1";
 
+        video.setAttribute("aria-hidden", "true");
+
         desktopRef.current?.append(video);
       } else {
-        const applyWallpaper = (url: string): void => {
-          let positionSize = bgPositionSize[newWallpaperFit];
+        let positionSize = bgPositionSize[newWallpaperFit];
 
-          if (isSlideshow) {
-            try {
-              const { searchParams } = new URL(url);
-              const { x, y } = Object.fromEntries(searchParams.entries());
+        if (isSlideshow) {
+          try {
+            const { searchParams } = new URL(wallpaperUrl);
+            const { x, y } = Object.fromEntries(searchParams.entries());
 
-              positionSize = `${parseBgPosition(x)} ${parseBgPosition(y)} / cover`;
-            } catch {
-              // Ignore failure to specify background position
-            }
+            positionSize = `${parseBgPosition(x)} ${parseBgPosition(y)} / cover`;
+          } catch {
+            // Ignore failure to specify background position
           }
+        }
 
+        const applyWallpaper = (url: string): void => {
           const repeat = newWallpaperFit === "tile" ? "repeat" : "no-repeat";
           const isTopWindow = window === window.top;
           const isAfterNextBackground = isBeforeBg();
@@ -465,43 +482,38 @@ const useWallpaper = (
         };
 
         if (fallbackBackground) {
-          const checkImg = new Image();
-
-          checkImg.addEventListener("load", () => applyWallpaper(wallpaperUrl));
-          checkImg.addEventListener("error", () =>
-            applyWallpaper(fallbackBackground)
+          preloadImage(
+            wallpaperUrl,
+            PRELOAD_ID,
+            true,
+            "high",
+            () => fitImageToDecodeLimit(wallpaperUrl).then(applyWallpaper),
+            () => applyWallpaper(fallbackBackground)
           );
-          checkImg.decoding = "async";
-          checkImg.src = wallpaperUrl;
         } else {
-          applyWallpaper(wallpaperUrl);
+          applyWallpaper(await fitImageToDecodeLimit(wallpaperUrl));
 
           if (isSlideshow) {
-            wallpaperTimerRef.current = window.setTimeout(
-              loadFileWallpaper,
-              SLIDESHOW_TIMEOUT_IN_MILLISECONDS
-            );
+            // Preload the next slide mid-interval, keeping it off initial load
+            wallpaperTimerRef.current = window.setTimeout(() => {
+              const [nextWallpaper] = slideshowFiles[wallpaperImage];
+
+              if (nextWallpaper) {
+                preloadImage(nextWallpaper, PRELOAD_ID, true, "auto");
+              }
+
+              wallpaperTimerRef.current = window.setTimeout(
+                loadFileWallpaper,
+                SLIDESHOW_TIMEOUT_IN_MILLISECONDS / 2
+              );
+            }, SLIDESHOW_TIMEOUT_IN_MILLISECONDS / 2);
           }
         }
       }
     } else {
       loadWallpaper();
     }
-  }, [
-    colors,
-    desktopRef,
-    exists,
-    getAllImages,
-    loadWallpaper,
-    readFile,
-    resetWallpaper,
-    setWallpaper,
-    updateFolder,
-    wallpaperFit,
-    wallpaperImage,
-    wallpaperName,
-    writeFile,
-  ]);
+  };
 
   useEffect(() => {
     if (sessionLoaded) {
@@ -509,6 +521,8 @@ const useWallpaper = (
         window.clearTimeout(wallpaperTimerRef.current);
         wallpaperTimerRef.current = 0;
       }
+
+      wallpaperLoadAbortRef.current?.abort();
 
       if (wallpaperName && !WALLPAPER_WORKER_NAMES.includes(wallpaperName)) {
         loadFileWallpaper().catch(loadWallpaper);
@@ -519,25 +533,30 @@ const useWallpaper = (
   }, [loadFileWallpaper, loadWallpaper, sessionLoaded, wallpaperName]);
 
   useEffect(() => {
-    const resizeListener = (): void => {
-      if (!desktopRef.current || !WALLPAPER_PATHS[wallpaperName]) return;
+    const desktop = desktopRef.current;
+    let { height, width } = desktop?.getBoundingClientRect() || {};
+    // iOS can resize the page (zoom, dismissed banners) without a resize event
+    const resizeObserver = new ResizeObserver(() => {
+      if (!desktop || !WALLPAPER_PATHS[wallpaperName]) return;
 
-      const desktopRect = desktopRef.current.getBoundingClientRect();
+      const desktopRect = desktop.getBoundingClientRect();
 
+      if (desktopRect.height === height && desktopRect.width === width) return;
+
+      ({ height, width } = desktopRect);
       wallpaperWorker.current?.postMessage(desktopRect);
 
-      const canvasElement =
-        desktopRef.current.querySelector(BASE_CANVAS_SELECTOR);
+      const canvasElement = desktop.querySelector(BASE_CANVAS_SELECTOR);
 
       if (canvasElement instanceof HTMLCanvasElement) {
-        canvasElement.style.width = `${desktopRect.width}px`;
-        canvasElement.style.height = `${desktopRect.height}px`;
+        canvasElement.style.width = `${width}px`;
+        canvasElement.style.height = `${height}px`;
       }
-    };
+    });
 
-    window.addEventListener("resize", resizeListener, { passive: true });
+    if (desktop) resizeObserver.observe(desktop);
 
-    return () => window.removeEventListener("resize", resizeListener);
+    return () => resizeObserver.disconnect();
   }, [desktopRef, wallpaperName, wallpaperWorker]);
 };
 

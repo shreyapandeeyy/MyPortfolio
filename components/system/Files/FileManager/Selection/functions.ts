@@ -33,12 +33,13 @@ export const isSelectionIntersecting = (
   selection: SelectionRect,
   containerScrollTop: number
 ): boolean => {
-  const { x = 0, y = 0, width = 0, height = 0 } = selection;
+  const { height = 0, width = 0, x = 0, y = 0 } = selection;
   const selectionRect = new DOMRect(x, y, Number(width), Number(height));
 
   return !(
     element.left - containerElement.left >= selectionRect.right ||
-    element.top - containerElement.top >= selectionRect.bottom ||
+    element.top - containerElement.top + containerScrollTop >=
+      selectionRect.bottom ||
     element.right - containerElement.left <= selectionRect.left ||
     element.bottom - containerElement.top + containerScrollTop <=
       selectionRect.top

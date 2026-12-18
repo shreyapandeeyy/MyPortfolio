@@ -3,9 +3,9 @@ import { type FSModule } from "browserfs/dist/node/core/FS";
 import {
   type AuthCallback,
   type GitAuth,
+  type default as index,
   type MessageCallback,
   type ProgressCallback,
-  type default as index,
 } from "isomorphic-git";
 import { type ParsedArgs } from "minimist";
 import { help } from "components/apps/Terminal/functions";
@@ -51,9 +51,11 @@ const processGit = async (
   const git = await import("isomorphic-git");
 
   if (command in git) {
-    const http = await import("isomorphic-git/http/web");
-    const { default: minimist } = await import("minimist");
-    const { username, password, ...cliArgs } = minimist(args) as GitAuth &
+    const [http, { default: minimist }] = await Promise.all([
+      import("isomorphic-git/http/web"),
+      import("minimist"),
+    ]);
+    const { password, username, ...cliArgs } = minimist(args) as GitAuth &
       ParsedArgs;
     const onAuth: AuthCallback = () => ({ password, username });
     const onMessage: MessageCallback = (message = "") =>

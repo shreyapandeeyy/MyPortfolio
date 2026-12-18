@@ -1,70 +1,77 @@
 import { type StableDiffusionConfig } from "components/apps/StableDiffusion/types";
+import { type GalaxyConfig } from "components/system/Desktop/Wallpapers/Galaxy/config";
+import type MatrixConfig from "components/system/Desktop/Wallpapers/Matrix/config";
 import { type VantaWavesConfig } from "components/system/Desktop/Wallpapers/vantaWaves/types";
 import { type Size } from "components/system/Window/RndWindow/useResizable";
-import type MatrixConfig from "components/system/Desktop/Wallpapers/Matrix/config";
+import { type WallpaperFit } from "contexts/session/types";
 
 declare global {
-  interface Window {
-    DEBUG_DISABLE_WALLPAPER?: boolean;
-    STABLE_DIFFUSION_DELAY_IN_MIN_OVERRIDE?: number;
-    WallpaperDestroy?: () => void;
-  }
+  interface Window {
+    DEBUG_DISABLE_WALLPAPER?: boolean;
+    STABLE_DIFFUSION_DELAY_IN_MIN_OVERRIDE?: number;
+    WallpaperDestroy?: () => void;
+  }
 }
 
 export type WallpaperConfig =
-  | Partial<StableDiffusionConfig>
-  | Partial<typeof MatrixConfig>
-  | Partial<VantaWavesConfig>;
+  | Partial<GalaxyConfig>
+  | Partial<StableDiffusionConfig>
+  | Partial<typeof MatrixConfig>
+  | Partial<VantaWavesConfig>;
 
 export type WallpaperFunc = (
-  el: HTMLElement | null,
-  config?: WallpaperConfig,
-  fallback?: () => void
+  el: HTMLElement | null,
+  config?: WallpaperConfig,
+  fallback?: () => void
 ) => Promise<void> | void;
 
 export type OffscreenRenderProps = {
-  canvas: OffscreenCanvas;
-  clockSize?: Size;
-  config?: Partial<StableDiffusionConfig> | VantaWavesConfig;
-  devicePixelRatio: number;
+  canvas: OffscreenCanvas;
+  clockSize?: Size;
+  config?:
+    Partial<GalaxyConfig> | Partial<StableDiffusionConfig> | VantaWavesConfig;
+  devicePixelRatio: number;
 };
 
 export type WallpaperMenuItem = {
-  id: string;
-  name?: string;
-  requiresWebGPU?: boolean;
-  startsWith?: boolean;
+  hasAlt?: boolean;
+  id: string;
+  name?: string;
+  requiresWebGPU?: boolean;
 };
 
 export type WallpaperMessage = { message: string; type: string };
 
-export type WallpaperResult = {
-  fallbackBackground: string;
-  newWallpaperFit: string;
-  updateTimeout: number;
-  wallpaperUrl: string;
+type WallpaperData = {
+  fallbackBackground: string;
+  newWallpaperFit: WallpaperFit;
+  updateTimeout: number;
+  wallpaperUrl: string;
 };
 
-export type WallpaperHandler = (
-  params?: { isAlt?: boolean }
-) => Promise<WallpaperResult> | WallpaperResult;
+export type WallpaperHandler = (props: {
+  isAlt: boolean;
+  signal: AbortSignal;
+}) => Promise<WallpaperData> | WallpaperData;
 
 export type ApodResponse = {
-  date: string;
-  hdurl?: string;
-  url: string;
-  title?: string;
-  explanation?: string;
+  hdurl?: string;
 };
 
 export type ArtInstituteOfChicagoResponse = {
-  data: Array<{
-    id: number;
-    image_id: string;
-    thumbnail?: {
-      url: string;
-    };
-    title: string;
-  }>;
+  data: {
+    image_id: string;
+    thumbnail: { height: number; width: number } | null;
+  }[];
 };
 
+export type MetMuseumSearchResponse = {
+  objectIDs: null | number[];
+  total: number;
+};
+
+export type MetMuseumObjectResponse = {
+  isPublicDomain: boolean;
+  primaryImage: string;
+  primaryImageSmall: string;
+};

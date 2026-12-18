@@ -7,7 +7,10 @@ import {
 } from "e2e/constants";
 import {
   captureConsoleLogs,
+  closePage,
   disableWallpaper,
+  flyIsHidden,
+  flyIsVisible,
   getHostname,
   loadApp,
   sendTabToTerminal,
@@ -20,8 +23,8 @@ import {
   terminalHasRows,
   terminalHasText,
   windowIsHidden,
-  windowTitlebarTextIsVisible,
   windowsAreVisible,
+  windowTitlebarTextIsVisible,
 } from "e2e/functions";
 
 test.beforeEach(captureConsoleLogs());
@@ -29,6 +32,7 @@ test.beforeEach(disableWallpaper);
 test.beforeEach(async ({ page }) => loadApp({ app: "Terminal" })({ page }));
 test.beforeEach(windowsAreVisible);
 test.beforeEach(terminalHasRows);
+test.afterEach(closePage);
 
 test.describe("has file system access", () => {
   test.describe("has current directory", () => {
@@ -203,6 +207,19 @@ test.describe("has file system access", () => {
       await terminalHasText({ page }, `/Users/Public/${testFile}`);
     });
 
+    test("new file after reload", async ({ page }) => {
+      const testFile = "persisted.txt";
+
+      await sendToTerminal({ page }, `touch ${testFile}`);
+
+      await page.reload();
+      await windowsAreVisible({ page });
+      await terminalHasRows({ page });
+
+      await sendToTerminal({ page }, `find ${testFile}`);
+      await terminalHasText({ page }, `/Users/Public/${testFile}`);
+    });
+
     test("folder", async ({ page }) => {
       await sendToTerminal({ page }, "find document");
       await terminalHasText(
@@ -218,11 +235,11 @@ test.describe("has file system access", () => {
 
 test.describe("has commands", () => {
   test("clear", async ({ page }) => {
-    await sendToTerminal({ page }, "echo hi");
-    await terminalHasText({ page }, "hi", 2);
+    await sendToTerminal({ page }, "echo test_echo_output");
+    await terminalHasText({ page }, "test_echo_output", 2);
 
     await sendToTerminal({ page }, "clear");
-    await terminalDoesNotHaveText({ page }, "hi");
+    await terminalDoesNotHaveText({ page }, "test_echo_output");
   });
 
   test("color", async ({ page }) => {
@@ -237,12 +254,12 @@ test.describe("has commands", () => {
   });
 
   test("echo", async ({ page }) => {
-    await sendToTerminal({ page }, "echo hi");
-    await terminalHasText({ page }, "hi", 2);
+    await sendToTerminal({ page }, "echo test_echo_output");
+    await terminalHasText({ page }, "test_echo_output", 2);
   });
 
   test("exit", async ({ page }) => {
-    await sendToTerminal({ page }, "exit");
+    await sendToTerminal({ page }, "exit", false);
     await windowIsHidden({ page });
   });
 
@@ -319,6 +336,23 @@ test.describe("has commands", () => {
     await terminalHasText({ page }, '["console","window"]');
   });
 
+  test("fly", async ({ page }) => {
+    await sendToTerminal({ page }, "fly");
+    await flyIsVisible({ page });
+
+    await sendToTerminal({ page }, "fly kill");
+    await flyIsHidden({ page });
+  });
+
+  test("fly help", async ({ page }) => {
+    await sendToTerminal({ page }, "fly help");
+
+    // The last line of the help text: the whole thing printed.
+    await terminalHasText({ page }, "crossed real synapses");
+    // Documentation must never wake the simulation.
+    await flyIsHidden({ page });
+  });
+
   test("sheep", async ({ page }) => {
     await sendToTerminal({ page }, "sheep");
     await sheepIsVisible({ page });
@@ -333,12 +367,12 @@ test.describe("has commands", () => {
 
     expect(pageLoaded).toBeFalsy();
 
-    await sendToTerminal({ page }, "shutdown");
+    await sendToTerminal({ page }, "shutdown", false);
     await expect(() => expect(pageLoaded).toBeTruthy()).toPass();
   });
 
   test("taskkill", async ({ page }) => {
-    await sendToTerminal({ page }, "taskkill Terminal");
+    await sendToTerminal({ page }, "taskkill Terminal", false);
     await windowIsHidden({ page });
   });
 
@@ -392,7 +426,7 @@ test.describe("has commands", () => {
 test.describe("has tab completion", () => {
   test("can see file/folder list", async ({ page }) => {
     await sendTextToTerminal({ page }, "d");
-    await sendTabToTerminal({ page });
+    await sendTabToTerminal({ page }, true);
 
     await terminalHasText({ page }, "Documents");
     await terminalHasText({ page }, ROOT_PUBLIC_TEST_FILE);
@@ -400,7 +434,7 @@ test.describe("has tab completion", () => {
 
   test("can complete folder name", async ({ page }) => {
     await sendTextToTerminal({ page }, "Vi");
-    await sendTabToTerminal({ page });
+    await sendTabToTerminal({ page }, true);
 
     await terminalHasText({ page }, "Videos", 1, true);
   });

@@ -1,55 +1,51 @@
 import { relative } from "path";
-import { useCallback } from "react";
 import { isCorsUrl } from "components/apps/TinyMCE/functions";
 import { getProcessByFileExtension } from "components/system/Files/FileEntry/functions";
-import { useProcesses } from "contexts/process";
-import { haltEvent, isYouTubeUrl, getExtension } from "utils/functions";
-import { useSession } from "contexts/session";
+import { useProcessesActions } from "contexts/process";
+import { useSessionActions } from "contexts/session";
+import { getExtension, haltEvent, isYouTubeUrl } from "utils/functions";
 
 type LinkHandler = (
   event: Event,
-  url: string,
+  rawUrl: string,
   pathName: string,
   title?: string
 ) => void;
 
 export const useLinkHandler = (): LinkHandler => {
-  const { open } = useProcesses();
-  const { updateRecentFiles } = useSession();
+  const { open } = useProcessesActions();
+  const { updateRecentFiles } = useSessionActions();
 
-  return useCallback(
-    (event: Event, url: string, pathName: string, title?: string) => {
-      haltEvent(event);
+  return (event, rawUrl, pathName, title) => {
+    haltEvent(event);
 
-      if (isYouTubeUrl(url)) open("VideoPlayer", { url });
-      else if (isCorsUrl(url)) open("Browser", { initialTitle: title, url });
-      else if (
-        !pathName ||
-        relative(
-          decodeURI(
-            (url.startsWith("/") ? url : `/${url}`).replace(
-              window.location.origin,
-              ""
-            )
-          ),
-          decodeURI(pathName)
-        ) === ""
-      ) {
-        const defaultProcess = getProcessByFileExtension(
-          getExtension(pathName)
-        );
+    const url = rawUrl.replace(/^http:/i, "https:");
 
-        if (defaultProcess) {
-          const pathUrl = decodeURI(pathName);
+    if (isYouTubeUrl(url)) open("VideoPlayer", { url });
+    else if (isCorsUrl(url)) open("Browser", { initialTitle: title, url });
+    else if (
+      !pathName ||
+      relative(
+        decodeURI(
+          (url.startsWith("/") ? url : `/${url}`).replace(
+            window.location.origin,
+            ""
+          )
+        ),
+        decodeURI(pathName)
+      ) === ""
+    ) {
+      const defaultProcess = getProcessByFileExtension(getExtension(pathName));
 
-          open(defaultProcess, { url: pathUrl });
+      if (defaultProcess) {
+        const pathUrl = decodeURI(pathName);
 
-          if (pathUrl) updateRecentFiles(pathUrl, defaultProcess);
-        }
-      } else {
-        window.open(url, "_blank", "noopener, noreferrer");
+        open(defaultProcess, { url: pathUrl });
+
+        if (pathUrl) updateRecentFiles(pathUrl, defaultProcess);
       }
-    },
-    [open, updateRecentFiles]
-  );
+    } else {
+      window.open(rawUrl, "_blank", "noopener, noreferrer");
+    }
+  };
 };

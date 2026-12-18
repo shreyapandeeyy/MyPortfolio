@@ -29,7 +29,7 @@ const prettyLanguages = new Set([
 const getLanguageParser = async (
   language: string
 ): Promise<Parser | undefined> => {
-  if (["css", "sass", "less"].includes(language)) {
+  if (["css", "less", "sass"].includes(language)) {
     return {
       parser: language,
       plugins: [await import("prettier/plugins/postcss")],
@@ -76,7 +76,10 @@ export const prettyPrint = async (
     }
   }
 
-  const prettier = await import("prettier/standalone");
+  const [prettier, parser] = await Promise.all([
+    import("prettier/standalone"),
+    getLanguageParser(lcLanguage),
+  ]);
 
-  return prettier.format(code, await getLanguageParser(lcLanguage));
+  return prettier.format(code, parser);
 };

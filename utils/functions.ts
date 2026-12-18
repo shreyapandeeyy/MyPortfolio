@@ -1,14 +1,11 @@
 import { basename, dirname, extname, join } from "path";
 import { type Position } from "eruda";
-import type HtmlToImage from "html-to-image";
+import type * as HtmlToImage from "html-to-image";
+import { type NavigatorWithMemory } from "components/apps/V86/types";
 import { type DragPosition } from "components/system/Files/FileManager/useDraggableEntries";
 import { type Size } from "components/system/Window/RndWindow/useResizable";
-import { type Processes, type RelativePosition } from "contexts/process/types";
-import {
-  type IconPosition,
-  type IconPositions,
-  type SortOrders,
-} from "contexts/session/types";
+import { type Processes } from "contexts/process/types";
+import { type IconPosition, type IconPositions } from "contexts/session/types";
 import {
   DEFAULT_LOCALE,
   DESKTOP_PATH,
@@ -21,13 +18,13 @@ import {
   MILLISECONDS_IN_SECOND,
   ONE_TIME_PASSIVE_EVENT,
   PACKAGE_DATA,
-  PREVENT_SCROLL,
   SHORTCUT_EXTENSION,
   SUPPORTED_ICON_SIZES,
   TASKBAR_HEIGHT,
   TIMESTAMP_DATE_FORMAT,
   USER_ICON_PATH,
 } from "utils/constants";
+import { focusDesktop, focusWithin } from "utils/keyboard";
 
 export const bufferToBlob = (buffer: Buffer, type?: string): Blob =>
   new Blob([buffer as BlobPart], type ? { type } : undefined);
@@ -74,7 +71,13 @@ export const getDpi = (): number => {
   return dpi;
 };
 
+const extensionUrlMap = new Map<string, string>();
+
 export const getExtension = (url: string): string => {
+  const cachedExtension = extensionUrlMap.get(url);
+
+  if (cachedExtension) return cachedExtension;
+
   let ext = extname(url);
 
   if (!ext) {
@@ -83,7 +86,17 @@ export const getExtension = (url: string): string => {
     if (baseName.startsWith(".")) ext = baseName;
   }
 
-  return ext.toLowerCase();
+  const lcExt = ext.toLowerCase();
+
+  extensionUrlMap.set(url, lcExt);
+
+  return lcExt;
+};
+
+export const writeTextToClipboard = (text: string): void => {
+  navigator.clipboard?.writeText(text).catch(() => {
+    // Ignore failure to write to clipboard
+  });
 };
 
 export const sendMouseClick = (target: HTMLElement, count = 1): void => {
@@ -101,10 +114,10 @@ export const toggleShowDesktop = (
   stackOrder: string[],
   minimize: (id: string) => void
 ): void => {
+  const windows = stackOrder.filter((pid) => processes[pid]);
   const restoreWindows =
-    stackOrder.length > 0 &&
-    !stackOrder.some((pid) => !processes[pid]?.minimized);
-  const allWindows = restoreWindows ? [...stackOrder].reverse() : stackOrder;
+    windows.length > 0 && windows.every((pid) => processes[pid]?.minimized);
+  const allWindows = restoreWindows ? [...windows].reverse() : windows;
 
   if (!restoreWindows) visibleWindows = [];
   else if (visibleWindows.length === 0) visibleWindows = allWindows;
@@ -120,10 +133,12 @@ export const toggleShowDesktop = (
 
   if (restoreWindows) {
     requestAnimationFrame(() =>
-      processes[stackOrder[0]]?.componentWindow?.focus(PREVENT_SCROLL)
+      focusWithin(processes[windows[0]]?.componentWindow)
     );
-  }
+  } else focusDesktop();
 };
+
+const imageSrcMap = new Map<string, string>();
 
 export const imageSrc = (
   imagePath: string,
@@ -131,6 +146,11 @@ export const imageSrc = (
   ratio: number,
   extension: string
 ): string => {
+  const cacheKey = `${imagePath}-${size}-${ratio}-${extension}`;
+  const cachedSrc = imageSrcMap.get(cacheKey);
+
+  if (cachedSrc) return cachedSrc;
+
   const imageName = basename(imagePath, extension);
   const [expectedSize, maxIconSize] = MAX_RES_ICON_OVERRIDE[imageName] || [];
   const ratioSize = size * ratio;
@@ -138,14 +158,17 @@ export const imageSrc = (
     MAX_ICON_SIZE,
     expectedSize === size ? Math.min(maxIconSize, ratioSize) : ratioSize
   );
-
-  return `${join(
+  const src = `${join(
     dirname(imagePath),
     `${ICON_RES_MAP[imageSize] || imageSize}x${
       ICON_RES_MAP[imageSize] || imageSize
     }`,
     `${imageName}${extension}`
   ).replace(/\\/g, "/")}${ratio > 1 ? ` ${ratio}x` : ""}`;
+
+  imageSrcMap.set(cacheKey, src);
+
+  return src;
 };
 
 export const imageSrcs = (
@@ -212,11 +235,11 @@ export const blobToBuffer = async (blob?: Blob | null): Promise<Buffer> =>
 export const fetchBlob = async (url: string): Promise<Blob> =>
   (await fetch(url)).blob();
 
+export const dataUrlToBuffer = (mimeType: string, dataUrl?: string): Buffer =>
+  Buffer.from(dataUrl?.replace(`data:${mimeType};base64,`, "") || "", "base64");
+
 export const canvasToBuffer = (canvas?: HTMLCanvasElement): Buffer =>
-  Buffer.from(
-    canvas?.toDataURL("image/png").replace("data:image/png;base64,", "") || "",
-    "base64"
-  );
+  dataUrlToBuffer("image/png", canvas?.toDataURL("image/png"));
 
 export const imgDataToBuffer = (imageData: ImageData): Buffer => {
   const canvas = document.createElement("canvas");
@@ -229,6 +252,9 @@ export const imgDataToBuffer = (imageData: ImageData): Buffer => {
 };
 
 export const cleanUpBufferUrl = (url: string): void => URL.revokeObjectURL(url);
+
+export const copyBufferUrl = async (url: string): Promise<string> =>
+  URL.createObjectURL(await (await fetch(url)).blob());
 
 const rowBlank = (imageData: ImageData, width: number, y: number): boolean => {
   for (let x = 0; x < width; ++x) {
@@ -361,14 +387,18 @@ export const loadFiles = async (
           : loadScript(encodeURI(file), defer, force, asModule, contentWindow));
       }, Promise.resolve());
 
+type WindowWithHtmlToImage = Window & { htmlToImage?: typeof HtmlToImage };
+
 export const getHtmlToImage = async (): Promise<
   typeof HtmlToImage | undefined
 > => {
+  if ("htmlToImage" in window) {
+    return (window as unknown as WindowWithHtmlToImage).htmlToImage;
+  }
+
   await loadFiles(["/System/html-to-image/html-to-image.js"]);
 
-  const { htmlToImage } = window as unknown as Window & {
-    htmlToImage: typeof HtmlToImage;
-  };
+  const { htmlToImage } = window as unknown as WindowWithHtmlToImage;
 
   return htmlToImage;
 };
@@ -387,8 +417,8 @@ export const getWindowViewport = (): Position => ({
 
 export const calcInitialPosition = (
   { offsetHeight }: HTMLElement,
-  { right = 0, left = 0, top = 0, bottom = 0 } = {} as RelativePosition,
-  { width = 0, height = 0 } = {} as Size
+  { bottom = 0, left = 0, right = 0, top = 0 } = {},
+  { height = 0, width = 0 }: Size = {} as Size
 ): Position => {
   const [vh, vw] = [viewHeight(), viewWidth()];
 
@@ -447,7 +477,7 @@ export const saveUnpositionedDesktopIcons = (
     const unPositionedIcons = [
       ...desktopIconGrid.querySelectorAll("li"),
     ].filter(
-      ({ style: { gridRowStart, gridColumnStart } }) =>
+      ({ style: { gridColumnStart, gridRowStart } }) =>
         !gridRowStart || !gridColumnStart
     );
 
@@ -466,7 +496,7 @@ export const saveUnpositionedDesktopIcons = (
       const rowTopPadding = pxToNum(paddingTop);
       const newIconPositions = Object.fromEntries(
         unPositionedIcons.map((icon) => {
-          const { top, left } = icon.getBoundingClientRect() || {};
+          const { left, top } = icon.getBoundingClientRect() || {};
           const button = icon.querySelector("button") as HTMLButtonElement;
           let name = button?.getAttribute("aria-label") || button?.textContent;
 
@@ -496,11 +526,10 @@ export const updateIconPositionsIfEmpty = (
   url: string,
   gridElement: HTMLElement | null,
   iconPositions: IconPositions,
-  sortOrders: SortOrders
+  fileOrder: string[] = []
 ): IconPositions => {
   if (!gridElement) return iconPositions;
 
-  const [fileOrder = []] = sortOrders[url] || [];
   const newIconPositions: IconPositions = {};
   const gridComputedStyle = window.getComputedStyle(gridElement);
   const gridTemplateRowCount = gridComputedStyle
@@ -524,7 +553,7 @@ export const updateIconPositionsIfEmpty = (
       }
 
       if (gridEntry instanceof HTMLElement) {
-        const { x, y, height, width } = gridEntry.getBoundingClientRect();
+        const { height, width, x, y } = gridEntry.getBoundingClientRect();
 
         newIconPositions[entryUrl] = calcGridDropPosition(gridElement, {
           x: x + width / 2,
@@ -629,7 +658,7 @@ export const updateIconPositions = (
   directory: string,
   gridElement: HTMLElement | null,
   iconPositions: IconPositions,
-  sortOrders: SortOrders,
+  fileOrder: string[] | undefined,
   dragPosition: DragPosition,
   draggedEntries: string[],
   setIconPositions: React.Dispatch<React.SetStateAction<IconPositions>>,
@@ -641,7 +670,7 @@ export const updateIconPositions = (
     directory,
     gridElement,
     iconPositions,
-    sortOrders
+    fileOrder
   );
   const gridDropPosition = calcGridDropPosition(gridElement, dragPosition);
   const conflictingIcon = Object.entries(updatedIconPositions).find(
@@ -754,16 +783,23 @@ const bytesInMB = 1022976; // 1024 * 999
 const bytesInGB = 1047527424; // 1024 * 1024 * 999
 const bytesInTB = 1072668082176; // 1024 * 1024 * 1024 * 999
 
+const roundedNumberFormatter = new Intl.NumberFormat("en-US");
+const nonRoundedNumberFormatterMax = new Intl.NumberFormat("en-US", {
+  maximumSignificantDigits: 4,
+  minimumSignificantDigits: 3,
+});
+const nonRoundedNumberFormatterMaxDouble = new Intl.NumberFormat("en-US", {
+  maximumSignificantDigits: 2,
+  minimumSignificantDigits: 2,
+});
+
 const formatNumber = (number: number, roundUpNumber = false): string => {
-  const formattedNumber = new Intl.NumberFormat(
-    "en-US",
-    roundUpNumber
-      ? undefined
-      : {
-          maximumSignificantDigits: number < 1 ? 2 : 4,
-          minimumSignificantDigits: number < 1 ? 2 : 3,
-        }
-  ).format(
+  const numberFormatter = roundUpNumber
+    ? roundedNumberFormatter
+    : number < 1
+      ? nonRoundedNumberFormatterMaxDouble
+      : nonRoundedNumberFormatterMax;
+  const formattedNumber = numberFormatter.format(
     roundUpNumber ? Math.ceil(number) : Number(number.toFixed(4).slice(0, -2))
   );
 
@@ -804,7 +840,6 @@ let timezoneOffset: number;
 
 export const getTZOffsetISOString = (timestamp?: number): string => {
   let time = timestamp;
-  // eslint-disable-next-line no-undef-init
   let date: Date | undefined = undefined;
 
   if (!time) {
@@ -894,6 +929,62 @@ export const haltEvent = (
   }
 };
 
+let HAS_OFFSCREEN_CANVAS_SUPPORT: boolean;
+
+export const hasOffscreenCanvasSupport = (): boolean => {
+  HAS_OFFSCREEN_CANVAS_SUPPORT ??=
+    typeof window !== "undefined" && "OffscreenCanvas" in window;
+
+  return HAS_OFFSCREEN_CANVAS_SUPPORT;
+};
+
+// Android Chrome decodes JPEGs past a RAM based budget (3MP if low-end, else
+// RAM / 100 pixels) at reduced size, which CSS backgrounds draw squished.
+// deviceMemory is RAM rounded to the nearest power of 2, so assume its floor.
+export const fitImageToDecodeLimit = async (url: string): Promise<string> => {
+  const { deviceMemory } = navigator as NavigatorWithMemory;
+
+  if (
+    !deviceMemory ||
+    !navigator.userAgent.includes("Android") ||
+    !hasOffscreenCanvasSupport()
+  ) {
+    return url;
+  }
+
+  const maxPixels =
+    deviceMemory <= 1
+      ? 3 * 1024 * 1024
+      : (0.75 * deviceMemory * 1024 ** 3) / 100;
+  const image = new Image();
+
+  await new Promise((resolve) => {
+    image.addEventListener("load", resolve, ONE_TIME_PASSIVE_EVENT);
+    image.addEventListener("error", resolve, ONE_TIME_PASSIVE_EVENT);
+    image.src = url;
+  });
+
+  const { naturalHeight, naturalWidth } = image;
+  const pixels = naturalWidth * naturalHeight;
+
+  if (pixels <= maxPixels) return url;
+
+  try {
+    const blob = await (await fetch(url)).blob();
+    const maxSide = Math.floor(
+      Math.max(naturalWidth, naturalHeight) * Math.sqrt(maxPixels / pixels)
+    );
+
+    const resizedUrl = URL.createObjectURL(await resizeImage(blob, maxSide));
+
+    if (url.startsWith("blob:")) cleanUpBufferUrl(url);
+
+    return resizedUrl;
+  } catch {
+    return url;
+  }
+};
+
 export const createOffscreenCanvas = (
   containerElement: HTMLElement,
   devicePixelRatio = 1,
@@ -909,6 +1000,8 @@ export const createOffscreenCanvas = (
   canvas.height = Math.floor(height * devicePixelRatio);
   canvas.width = Math.floor(width * devicePixelRatio);
 
+  canvas.setAttribute("aria-hidden", "true");
+
   containerElement.append(canvas);
 
   return canvas.transferControlToOffscreen();
@@ -923,8 +1016,11 @@ export const clsx = (classes: Record<string, boolean>): string =>
     .map(([className]) => className)
     .join(" ");
 
-export const label = (value: string): React.HTMLAttributes<HTMLElement> => ({
-  "aria-label": value,
+export const label = (
+  value: string,
+  simpleValue?: string
+): React.HTMLAttributes<HTMLElement> => ({
+  "aria-label": simpleValue || value,
   title: value,
 });
 
@@ -933,18 +1029,6 @@ export const isYouTubeUrl = (url: string): boolean =>
   !url.includes("youtube.com/@") &&
   !url.includes("/channel/") &&
   !url.includes("/c/");
-
-export const getYouTubeUrlId = (url: string): string => {
-  try {
-    const { pathname, searchParams } = new URL(url);
-
-    return searchParams.get("v") || pathname.split("/").pop() || "";
-  } catch {
-    // URL parsing failed
-  }
-
-  return "";
-};
 
 export const getMimeType = (url: string, ext?: string): string => {
   switch (ext ? ext.toLowerCase() : getExtension(url)) {
@@ -1038,10 +1122,10 @@ const supportsModulePreload = (): boolean => {
   return HAS_MODULE_PRELOAD_SUPPORT;
 };
 
-let HAS_WEBP_SUPPORT = false;
+let HAS_WEBP_SUPPORT: boolean | undefined;
 
 export const supportsWebp = (): boolean => {
-  if (HAS_WEBP_SUPPORT) return true;
+  if (HAS_WEBP_SUPPORT !== undefined) return HAS_WEBP_SUPPORT;
 
   try {
     HAS_WEBP_SUPPORT = document
@@ -1052,26 +1136,29 @@ export const supportsWebp = (): boolean => {
     // Ignore failure to check for WebP support
   }
 
-  return HAS_WEBP_SUPPORT;
+  return Boolean(HAS_WEBP_SUPPORT);
 };
 
 const supportsImageSrcSet = (): boolean =>
-  Object.prototype.hasOwnProperty.call(
-    HTMLLinkElement.prototype,
-    "imageSrcset"
-  );
+  Object.hasOwn(HTMLLinkElement.prototype, "imageSrcset");
 
 export const preloadImage = (
   image: string,
   id?: string,
-  fetchPriority: "auto" | "high" | "low" = "high"
+  deleteExistingElement?: boolean,
+  fetchPriority?: "auto" | "high" | "low",
+  onLoad?: () => void,
+  onError?: () => void
 ): void => {
   const extension = getExtension(image);
   const link = document.createElement("link");
 
   link.as = "image";
-  if (id) link.id = id;
-  link.fetchPriority = fetchPriority;
+  if (id) {
+    if (deleteExistingElement) document.querySelector(`#${id}`)?.remove();
+    link.id = id;
+  }
+  link.fetchPriority = fetchPriority || "high";
   link.rel = "preload";
   link.type = getMimeType(extension);
 
@@ -1086,6 +1173,9 @@ export const preloadImage = (
   } else {
     link.href = image;
   }
+
+  if (onLoad) link.addEventListener("load", onLoad, ONE_TIME_PASSIVE_EVENT);
+  if (onError) link.addEventListener("error", onError, ONE_TIME_PASSIVE_EVENT);
 
   const preloadedLinks = getPreloadedLinks();
 
@@ -1105,7 +1195,6 @@ export const preloadLibs = (libs: string[] = []): void => {
   const scripts = [...document.scripts];
   const preloadedLinks = getPreloadedLinks();
 
-  // eslint-disable-next-line unicorn/no-array-callback-reference
   libs.map(encodeURI).forEach((lib) => {
     if (
       scripts.some((script) => script.src.endsWith(lib)) ||
@@ -1154,16 +1243,17 @@ export const getGifJs = async (): Promise<GIFWithWorkers> => {
 
   return new GIFInstance({
     quality: 10,
-    workerScript: "System/gif.js/gif.worker.js",
     workers: Math.max(Math.floor(navigator.hardwareConcurrency / 4), 1),
+    workerScript: "System/gif.js/gif.worker.js",
   }) as GIFWithWorkers;
 };
 
-export const jsonFetch = async (
-  url: string
-): Promise<Record<string, unknown>> => {
-  const response = await fetch(url, HIGH_PRIORITY_REQUEST);
-  const json = (await response.json()) as Record<string, unknown>;
+export const jsonFetch = async <T extends Record<string, unknown> | unknown[]>(
+  url: string,
+  options?: RequestInit
+): Promise<T> => {
+  const response = await fetch(url, { ...HIGH_PRIORITY_REQUEST, ...options });
+  const json = (await response.json()) as T;
 
   return json || {};
 };
@@ -1185,7 +1275,7 @@ export const isBeforeBg = (): boolean =>
     "--before-background-opacity"
   ) === "1";
 
-export const parseBgPosition = (position?: string): `${number}%` | "center" => {
+export const parseBgPosition = (position?: string): "center" | `${number}%` => {
   if (typeof position === "string") {
     const positionNum = Number.parseFloat(position);
 
@@ -1202,6 +1292,17 @@ export const toSorted = <T>(
   compareFn?: (a: T, b: T) => number
 ): T[] => [...array].sort(compareFn);
 
+export const omitEntry = <T>(
+  record: Record<string, T>,
+  key: string
+): Record<string, T> => {
+  const newRecord = { ...record };
+
+  delete newRecord[key];
+
+  return newRecord;
+};
+
 export const notFound = (resource: string): void =>
   // eslint-disable-next-line no-alert
   alert(`Can't find '${resource}'. Check the spelling and try again.`);
@@ -1212,7 +1313,7 @@ export const shouldCaptureDragImage = (
 ): boolean => entryCount > 1 || (!isDesktop && entryCount === 1 && isSafari());
 
 export const maybeRequestIdleCallback = (
-  callback: () => void | Promise<void>
+  callback: () => Promise<void> | void
 ): void => {
   if (
     "requestIdleCallback" in window &&
@@ -1231,3 +1332,13 @@ export const displayVersion = (): string => {
 };
 
 export const isDev = (): boolean => "__nextDevClientId" in window;
+
+export const stopGlobalMusicVisualization = (): void => {
+  window.WebampGlobal?.store?.dispatch?.({
+    enabled: false,
+    type: "SET_MILKDROP_DESKTOP",
+  });
+};
+
+export const isGlobalMusicVisualizationRunning = (): boolean =>
+  window.WebampGlobal?.store?.getState?.()?.milkdrop?.display === "DESKTOP";
