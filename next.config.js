@@ -28,10 +28,6 @@ const nextConfig = {
     },
   },
   devIndicators: false,
-  eslint: {
-    // Disable ESLint during production builds (Vercel)
-    ignoreDuringBuilds: true,
-  },
   headers: async () => [
     {
       source: "/:path*",
@@ -70,27 +66,32 @@ const nextConfig = {
     "nostr-tools",
     "prettier",
   ],
-  webpack: (config) => {
+  webpack: (config, { isServer }) => {
     config.plugins.push(
-      new webpack.NormalModuleReplacementPlugin(/node:/, (resource) => {
-        const mod = resource.request.replace(/^node:/, "");
-
-        switch (mod) {
-          case "buffer":
-          case "module":
-            resource.request = mod;
-            break;
-          case "stream":
-            resource.request = "readable-stream";
-            break;
-          default:
-            throw new Error(`Not found ${mod}`);
-        }
-      }),
       new webpack.DefinePlugin({
         __REACT_DEVTOOLS_GLOBAL_HOOK__: "({ isDisabled: true })",
       })
     );
+
+    if (!isServer) {
+      config.plugins.push(
+        new webpack.NormalModuleReplacementPlugin(/node:/, (resource) => {
+          const mod = resource.request.replace(/^node:/, "");
+
+          switch (mod) {
+            case "buffer":
+            case "module":
+              resource.request = mod;
+              break;
+            case "stream":
+              resource.request = "readable-stream";
+              break;
+            default:
+              throw new Error(`Not found ${mod}`);
+          }
+        })
+      );
+    }
 
     config.resolve.alias = config.resolve.alias || {};
     config.resolve.alias["MediaInfoModule.wasm"] = path.resolve(
