@@ -4,9 +4,6 @@
 
 ![Screenshot](https://github.com/user-attachments/assets/0d9218d5-7745-44bd-b3a3-5001eaa9c9e6)
 
-### Feature Overview
-
-[![Feature Overview](https://img.youtube.com/vi/djCqHH0SCmA/mqdefault.jpg)](https://www.youtube.com/watch?v=djCqHH0SCmA)
 
 # System 🧠
 
